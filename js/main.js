@@ -1,5 +1,7 @@
-const FOCUS_DURATION = 50 * 60 * 1000
-const BREAK_DURATION = 10 * 60 * 1000
+const SESSION_PRESETS = {
+  classic: { focus: 25 * 60 * 1000, break: 5 * 60 * 1000 },
+  modern: { focus: 50 * 60 * 1000, break: 10 * 60 * 1000 },
+}
 
 // Stored outside Alpine so rAF writes don't trigger reactive re-renders
 let _labelRaf = null
@@ -14,6 +16,8 @@ function timer() {
     intervalId: null,
     pressTimer: null,
     isPressing: false,
+    sessionMode: 'modern',
+    sessionTitle: '',
 
     init() {
       if ('Notification' in window && Notification.permission === 'default') {
@@ -27,6 +31,21 @@ function timer() {
         focus: 'bg-violet-950 text-violet-100',
         break: 'bg-emerald-950 text-emerald-100',
       }[this.state]
+    },
+
+    // Falls back to 'modern' so an unrecognized sessionMode (e.g. a stale
+    // value from devtools, or a future preset removed from the map) can't
+    // throw — it just behaves as if the default preset were selected.
+    get preset() {
+      return SESSION_PRESETS[this.sessionMode] ?? SESSION_PRESETS.modern
+    },
+
+    get focusDuration() {
+      return this.preset.focus
+    },
+
+    get breakDuration() {
+      return this.preset.break
     },
 
     startTickAnim(durationMs) {
@@ -58,13 +77,19 @@ function timer() {
       cancelAnimationFrame(_labelRaf)
     },
 
-    start() {
-      this.state = 'focus'
-      this.endTime = Date.now() + FOCUS_DURATION
-      this.timeRemaining = FOCUS_DURATION
+    // Shared by start() and transitionToBreak(): sets the phase's state,
+    // timing, tick loop, and animation in one place.
+    beginPhase(state, duration) {
+      this.state = state
+      this.endTime = Date.now() + duration
+      this.timeRemaining = duration
       this.intervalId = setInterval(() => this.tick(), 500)
+      this.startTickAnim(duration)
+    },
+
+    start() {
+      this.beginPhase('focus', this.focusDuration)
       this.updateTitle()
-      this.startTickAnim(FOCUS_DURATION)
     },
 
     tick() {
@@ -80,31 +105,48 @@ function timer() {
     transitionToBreak() {
       clearInterval(this.intervalId)
       this.notify('Focus session complete — take a break.')
-      this.state = 'break'
-      this.endTime = Date.now() + BREAK_DURATION
-      this.timeRemaining = BREAK_DURATION
-      this.intervalId = setInterval(() => this.tick(), 500)
-      this.startTickAnim(BREAK_DURATION)
+      this.beginPhase('break', this.breakDuration)
+    },
+
+    // Shared by transitionToReady() and cancel(): resets to the ready
+    // state. `message`, if given, is announced via notify().
+    returnToReady(message) {
+      clearInterval(this.intervalId)
+      if (message) this.notify(message)
+      this.state = 'ready'
+      this.timeRemaining = 0
+      this.endTime = null
+      this.updateTitle()
+      this.stopTickAnim()
+      this.focusTitleInput()
     },
 
     transitionToReady() {
-      clearInterval(this.intervalId)
-      this.notify('Break over — ready for another session.')
-      this.state = 'ready'
-      this.timeRemaining = 0
-      this.endTime = null
-      this.updateTitle()
-      this.stopTickAnim()
+      this.returnToReady('Break over — ready for another session.')
     },
 
     cancel() {
-      clearInterval(this.intervalId)
       this.isPressing = false
-      this.state = 'ready'
-      this.timeRemaining = 0
-      this.endTime = null
-      this.updateTitle()
-      this.stopTickAnim()
+      this.returnToReady()
+    },
+
+    // x-show defers the actual display change by a frame or two, so
+    // $nextTick alone can fire before the input is laid out (select()
+    // silently no-ops on an element with no offsetParent). Poll actual
+    // visibility instead of guessing a fixed frame count.
+    focusTitleInput() {
+      this.$nextTick(() => {
+        let attempts = 0
+        const tryFocus = () => {
+          const el = this.$refs.titleInput
+          if (el?.offsetParent) {
+            el.select()
+          } else if (++attempts < 10) {
+            requestAnimationFrame(tryFocus)
+          }
+        }
+        requestAnimationFrame(tryFocus)
+      })
     },
 
     startPress() {
@@ -129,7 +171,9 @@ function timer() {
         document.title = 'Focus Timer'
       } else {
         const label = this.state === 'focus' ? 'Focus' : 'Break'
-        document.title = `${label} – ${this.formatTime(this.timeRemaining)}`
+        const title = this.sessionTitle.trim()
+        const prefix = title ? `${title} · ` : ''
+        document.title = `${prefix}${label} – ${this.formatTime(this.timeRemaining)}`
       }
     },
 
