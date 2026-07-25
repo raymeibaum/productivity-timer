@@ -7,7 +7,7 @@
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.0",
-    "concurrently": "^9.2.1",
+    "concurrently": "^9.2.4",
     "live-server": "^1.2.2"
   }
 }
